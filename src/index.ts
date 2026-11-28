@@ -7,7 +7,7 @@ import { LuxLightGroupCard } from "./cards/light-group-card";
 import { LuxThermostatCard } from "./cards/thermostat-card";
 import { LuxThermostatMiniCard } from "./cards/thermostat-mini-card";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 
 const CARDS = [
   {

@@ -4,6 +4,7 @@ import { LuxCardDialog } from "../shared/card-dialog";
 import { defineEditor } from "../shared/editor";
 import { entityName, isUnavailable, numAttr } from "../shared/helpers";
 import { renderIcon } from "../shared/icons";
+import { resolveSetpoint, SetpointSubscription } from "../shared/pending-setpoint";
 import { THERMOSTAT_FIELDS, THERMOSTAT_LABELS, type ThermostatCardConfig } from "./thermostat-card";
 
 export type ThermostatMiniCardConfig = ThermostatCardConfig;
@@ -18,6 +19,7 @@ const getConfigElement = defineEditor("luxury-thermostat-mini-card-editor", {
  * current and target temperature; tapping it opens the full dial.
  */
 export class LuxThermostatMiniCard extends LuxBaseCard<ThermostatMiniCardConfig> {
+  private _setpoints = new SetpointSubscription(this);
   private _dialog?: LuxCardDialog;
   private _fullCard?: HTMLElement & { hass?: unknown; setConfig(c: unknown): void };
 
@@ -115,7 +117,7 @@ export class LuxThermostatMiniCard extends LuxBaseCard<ThermostatMiniCardConfig>
 
     const unavailable = isUnavailable(entity);
     const on = !unavailable && entity.state !== "off";
-    const target = numAttr(entity, "temperature");
+    const target = resolveSetpoint(this._config.entity, numAttr(entity, "temperature"));
     const current = numAttr(entity, "current_temperature");
     const action = entity.attributes.hvac_action as string | undefined;
     const heating =

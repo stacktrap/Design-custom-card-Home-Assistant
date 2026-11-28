@@ -2,6 +2,13 @@ import { css, html, svg } from "lit";
 import { LuxBaseCard } from "../shared/base-card";
 import { clamp, entityName, fireMoreInfo, isUnavailable, numAttr, numState, startDrag } from "../shared/helpers";
 import { defineEditor, type FormSchema } from "../shared/editor";
+import {
+  hasPendingSetpoint,
+  holdSetpoint,
+  releaseSetpoint,
+  resolveSetpoint,
+  SetpointSubscription,
+} from "../shared/pending-setpoint";
 import { PendingValue } from "../shared/pending-value";
 import type { LovelaceCardConfig } from "../shared/types";
 
@@ -63,7 +70,9 @@ const arcPath = (a0: number, a1: number) => {
 
 /** Heating-only thermostat with a draggable arc dial. */
 export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
+  // Preview while dragging or tapping; sent values live in pending-setpoint
   private _target = new PendingValue(this, 0.01);
+  private _setpoints = new SetpointSubscription(this);
   private _stepTimer?: number;
   private _stepping?: number;
 
@@ -164,8 +173,9 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
   }
 
   disconnectedCallback() {
+    // Closing the dialog right after tapping +/- must not lose the change
+    this._flushStep();
     super.disconnectedCallback();
-    clearTimeout(this._stepTimer);
   }
 
   private get _entity() {
@@ -183,17 +193,21 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
 
   private _round(v: number) {
     const { min, max, step } = this._range;
-    return clamp(Math.round(v / step) * step, min, max);
+    // toFixed avoids sending values like 21.200000000000003
+    return clamp(Number((Math.round(v / step) * step).toFixed(2)), min, max);
   }
 
   private _setTemperature(value: number) {
+    const id = this._config!.entity;
     const on = this._entity?.state !== "off";
+    holdSetpoint(id, value, numAttr(this._entity, "temperature"));
+    this._target.clear();
     this.hass!.callService("climate", "set_temperature", {
-      entity_id: this._config!.entity,
+      entity_id: id,
       temperature: value,
       // Changing the target while off also turns the heating on
       ...(on ? {} : { hvac_mode: "heat" }),
-    });
+    }).catch(() => releaseSetpoint(id));
   }
 
   private _onDialDown = (e: PointerEvent) => {
@@ -218,9 +232,7 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
         this._target.drag(last);
       },
       () => {
-        if (last === null) return;
-        this._target.commit(last);
-        this._setTemperature(last);
+        if (last !== null) this._setTemperature(last);
       },
     );
   };
@@ -232,11 +244,15 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
     this._stepping = value;
     this._target.drag(value);
     clearTimeout(this._stepTimer);
-    this._stepTimer = window.setTimeout(() => {
-      this._stepping = undefined;
-      this._target.commit(value);
-      this._setTemperature(value);
-    }, 700);
+    this._stepTimer = window.setTimeout(() => this._flushStep(), 700);
+  }
+
+  private _flushStep() {
+    clearTimeout(this._stepTimer);
+    const value = this._stepping;
+    if (value === undefined) return;
+    this._stepping = undefined;
+    this._setTemperature(value);
   }
 
   private _toggle() {
@@ -255,7 +271,8 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
     const unavailable = isUnavailable(entity);
     const { min, max } = this._range;
     const on = !unavailable && entity.state !== "off";
-    const target = this._target.resolve(numAttr(entity, "temperature") ?? min);
+    const sent = resolveSetpoint(this._config.entity, numAttr(entity, "temperature"));
+    const target = this._target.resolve(sent ?? min);
     const current = numAttr(entity, "current_temperature");
     const humidity =
       numAttr(entity, "current_humidity") ??
@@ -274,7 +291,7 @@ export class LuxThermostatCard extends LuxBaseCard<ThermostatCardConfig> {
     const f = clamp((target - min) / (max - min), 0, 1);
     const end = START + Math.max(SWEEP * f, 0.01);
     const [kx, ky] = polar(R, end);
-    const lit = on || this._target.active;
+    const lit = on || this._target.active || hasPendingSetpoint(this._config.entity);
 
     return html`
       <div class="card ${lit ? "" : "off"}">
